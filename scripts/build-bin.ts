@@ -7,7 +7,12 @@
  *     --input ./data/raw/abr_all \
  *     --output ./dist/jgeobin-jp-town.bin \
  *     --allowlist ./config/approved-collisions.json \
- *     --brotli
+ *     --brotli \
+ *     --sources ./dist/SOURCES.json      # or --data-date YYYYMMDD
+ *
+ * dataDate (header 0x14) is the ABR data reference date. Priority:
+ *   --data-date > --sources (SOURCES.json from scripts/record-sources.ts) > <input>/SOURCES.json.
+ * The build fails when none is available (the build date is never used).
  */
 
 import fs from "node:fs";
@@ -15,6 +20,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { buildJGeoBinFromAbr } from "../src/builder/build.ts";
 import { loadJGeoBin } from "../src/index.ts";
+import { isValidYmd, type SourcesManifest } from "../src/builder/sources.ts";
 
 function parseArgs(argv: readonly string[]): {
   inputDir: string;
@@ -22,12 +28,16 @@ function parseArgs(argv: readonly string[]): {
   allowlistPath: string;
   supplementPosDir?: string;
   emitBrotli: boolean;
+  dataDate?: number;
+  sourcesPath?: string;
 } {
   let inputDir = process.env["JGEOBIN_ABR_DIR"] ?? "./data/raw/abr_all";
   let outputPath = "./dist/jgeobin-jp-town.bin";
   let allowlistPath = "./config/approved-collisions.json";
   let supplementPosDir: string | undefined;
   let emitBrotli = false;
+  let dataDate: number | undefined;
+  let sourcesPath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -36,18 +46,41 @@ function parseArgs(argv: readonly string[]): {
     else if (a === "--allowlist" && i + 1 < argv.length) allowlistPath = argv[++i]!;
     else if (a === "--supplement-pos" && i + 1 < argv.length) supplementPosDir = argv[++i]!;
     else if (a === "--brotli") emitBrotli = true;
+    else if (a === "--data-date" && i + 1 < argv.length) dataDate = Number(argv[++i]);
+    else if (a === "--sources" && i + 1 < argv.length) sourcesPath = argv[++i]!;
   }
-  return { inputDir, outputPath, allowlistPath, supplementPosDir, emitBrotli };
+  return { inputDir, outputPath, allowlistPath, supplementPosDir, emitBrotli, dataDate, sourcesPath };
+}
+
+/** Resolve the header dataDate (ABR data reference date, YYYYMMDD). */
+function resolveDataDate(opts: { inputDir: string; dataDate?: number; sourcesPath?: string }): { value: number; from: string } {
+  if (opts.dataDate !== undefined) {
+    if (!isValidYmd(opts.dataDate)) throw new Error(`--data-date must be YYYYMMDD: ${opts.dataDate}`);
+    return { value: opts.dataDate, from: "--data-date" };
+  }
+  const candidates = opts.sourcesPath !== undefined ? [opts.sourcesPath] : [path.join(opts.inputDir, "SOURCES.json")];
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue;
+    const m = JSON.parse(fs.readFileSync(p, "utf8")) as SourcesManifest;
+    if (m.dataDate !== null && isValidYmd(m.dataDate)) return { value: m.dataDate, from: p };
+    throw new Error(`${p} has no valid dataDate (re-run scripts/record-sources.ts with --head)`);
+  }
+  throw new Error(
+    "dataDate unknown: pass --data-date YYYYMMDD, or --sources <SOURCES.json> written by scripts/record-sources.ts",
+  );
 }
 
 function main(): void {
   const opts = parseArgs(process.argv.slice(2));
   const t0 = Date.now();
+  const dataDate = resolveDataDate(opts);
+  console.log(`[JGeoBin Build] dataDate=${dataDate.value} (from ${dataDate.from})`);
 
   const { binary, stats } = buildJGeoBinFromAbr({
     inputDir: opts.inputDir,
     allowlistPath: opts.allowlistPath,
     supplementPosDir: opts.supplementPosDir,
+    dataDate: dataDate.value,
     logger: (msg) => console.warn(msg),
   });
 

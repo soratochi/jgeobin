@@ -1,0 +1,118 @@
+name: Release assets (nationwide dictionary)
+
+# Builds the nationwide dictionary from the official ABR distribution
+# (Digital Agency, data.address-br.digital.go.jp) and attaches it to a
+# GitHub Release:
+#   jgeobin-jp-town.bin / jgeobin-jp-town.bin.br / SOURCES.json / SHA256SUMS.txt
+#
+# Release download URLs redirect and send no CORS headers, so browsers should
+# not fetch them directly: fetch the assets at build/CI time and serve them
+# same-origin (e.g. Cloudflare Pages with Content-Encoding: br).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach assets to (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-assets-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  ABR_BASE: https://data.address-br.digital.go.jp
+  ABR_DIR: data/raw/abr_all
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Download ABR town master (national) and position extension (47 prefectures)
+        run: |
+          set -euo pipefail
+          mkdir -p "$ABR_DIR" "$ABR_DIR/_headers"
+          fetch() {
+            local rel="$1" name
+            name="$(basename "$rel")"
+            curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors \
+              -D "$ABR_DIR/_headers/$name.txt" -o "$ABR_DIR/$name" "$ABR_BASE/$rel"
+          }
+          fetch mt_town/mt_town_all.csv.zip
+          for p in $(seq -w 1 47); do
+            fetch "mt_town_pos/pref/mt_town_pos_pref${p}.csv.zip"
+          done
+          ls -l "$ABR_DIR"
+
+      - name: Record sources (URL, Last-Modified, ETag, SHA-256)
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs"; import crypto from "node:crypto"; import path from "node:path";
+            const dir = process.env.ABR_DIR, base = process.env.ABR_BASE;
+            const files = fs.readdirSync(dir).filter((f) => f.endsWith(".zip")).sort().map((f) => {
+              const h = fs.readFileSync(path.join(dir, "_headers", f + ".txt"), "utf8");
+              const get = (k) => (h.match(new RegExp("^" + k + ":\\s*(.+)$", "gim")) ?? []).pop()?.replace(/^[^:]+:\s*/, "").trim() ?? null;
+              const buf = fs.readFileSync(path.join(dir, f));
+              const rel = f.startsWith("mt_town_pos_") ? "mt_town_pos/pref/" + f : "mt_town/" + f;
+              return { file: f, url: base + "/" + rel, lastModified: get("last-modified"), etag: get("etag"), bytes: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex") };
+            });
+            fs.mkdirSync("dist", { recursive: true });
+            fs.writeFileSync("dist/SOURCES.json", JSON.stringify({
+              publisher: "デジタル庁 アドレス・ベース・レジストリ",
+              catalog: "https://dataset.address-br.digital.go.jp/",
+              terms: "https://www.digital.go.jp/policies/base_registry_address_tos",
+              fetchedAt: new Date().toISOString(),
+              workflowRun: process.env.GITHUB_SERVER_URL + "/" + process.env.GITHUB_REPOSITORY + "/actions/runs/" + process.env.GITHUB_RUN_ID,
+              files,
+            }, null, 2));
+          '
+          head -c 1200 dist/SOURCES.json
+
+      - name: Build dictionary (strict verify + CRC inside build-bin)
+        run: npm run build:bin -- --input "$ABR_DIR" --output dist/jgeobin-jp-town.bin --allowlist config/approved-collisions.json --brotli
+
+      - name: Typecheck and tests (unit + nationwide e2e / round trip against the new binary)
+        run: |
+          npm run typecheck
+          npm run test:all
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum jgeobin-jp-town.bin jgeobin-jp-town.bin.br SOURCES.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jgeobin-jp-town-${{ env.TAG }}
+          path: |
+            dist/jgeobin-jp-town.bin
+            dist/jgeobin-jp-town.bin.br
+            dist/SOURCES.json
+            dist/SHA256SUMS.txt
+
+      - name: Attach assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" \
+            dist/jgeobin-jp-town.bin dist/jgeobin-jp-town.bin.br dist/SOURCES.json dist/SHA256SUMS.txt \
+            --clobber --repo "$GITHUB_REPOSITORY"

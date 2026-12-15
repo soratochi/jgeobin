@@ -13,6 +13,8 @@
 
 - **検索コア（npm）:** `npm install @soratochi/jgeobin`（ランタイム依存ゼロ・数十 KB）
 - **全国辞書バイナリ（GitHub Releases）:** リリースアセットから `jgeobin-jp-town.bin.br`（1.55 MiB）または `jgeobin-jp-town.bin`（5.29 MiB）を取得して配置するか、下記 Reproducible Build 手順でデジタル庁 ABR 原典から再生成してください。
+  - Release を公開すると `.github/workflows/release-assets.yml` が ABR 公式配布元から全国データを取得してビルドし、`jgeobin-jp-town.bin` / `.bin.br` / `SOURCES.json`（取得 URL・Last-Modified・SHA-256）/ `SHA256SUMS.txt` を添付します（既存タグには Actions の手動実行で添付可能）。
+  - Release のダウンロード URL はリダイレクトされ CORS ヘッダがないため、ブラウザから直接 `fetch` せず、ビルド時に取得して同一オリジンの静的アセット（例：Cloudflare Pages、`Content-Encoding: br`）として配信してください。
 
 ## クイックスタート
 

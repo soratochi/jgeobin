@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist",
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "rewriteRelativeImportExtensions": true,
+    "types": []
+  },
+  "include": ["src/index.ts", "src/core/**/*.ts"],
+  "exclude": ["src/builder/**", "scripts/**", "test/**"]
+}

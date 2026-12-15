@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.bin
+*.br
+*.gz
+data/*
+!data/raw/
+data/raw/*
+!data/raw/.gitkeep
+.DS_Store
+Thumbs.db

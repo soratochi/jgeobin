@@ -1,0 +1,64 @@
+{
+  "name": "@soratochi/jgeobin",
+  "version": "0.1.0",
+  "description": "Zero-dependency offline Japanese town/chome-level geocoder powered by TypedArray zero-copy binary views (JGeoBin v1.0)",
+  "license": "MIT",
+  "keywords": [
+    "japanese",
+    "address",
+    "geocoder",
+    "geocoding",
+    "offline",
+    "abr",
+    "jgeobin",
+    "typescript",
+    "typedarray"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/soratochi/jgeobin.git"
+  },
+  "homepage": "https://github.com/soratochi/jgeobin#readme",
+  "bugs": {
+    "url": "https://github.com/soratochi/jgeobin/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.js.map",
+    "dist/index.d.ts",
+    "dist/index.d.ts.map",
+    "dist/core",
+    "README.md",
+    "LICENSE",
+    "ATTRIBUTION.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --experimental-strip-types --test test/loader.test.ts test/search.test.ts",
+    "test:e2e": "node --experimental-strip-types --test test/e2e-national.test.ts",
+    "test:all": "node --experimental-strip-types --test test/*.test.ts",
+    "bench": "node --experimental-strip-types scripts/bench.ts",
+    "audit:abr": "node --experimental-strip-types scripts/audit-abr.ts",
+    "build:bin": "node --experimental-strip-types scripts/build-bin.ts",
+    "prepublishOnly": "npm run typecheck && npm run build && npm run test:all"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.2"
+  }
+}

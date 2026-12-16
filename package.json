@@ -49,12 +49,13 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
-    "test": "node --experimental-strip-types --test test/loader.test.ts test/search.test.ts",
+    "test": "node --experimental-strip-types --test test/loader.test.ts test/search.test.ts test/sources.test.ts",
     "test:e2e": "node --experimental-strip-types --test test/e2e-national.test.ts",
     "test:all": "node --experimental-strip-types --test test/*.test.ts",
     "bench": "node --experimental-strip-types scripts/bench.ts",
     "audit:abr": "node --experimental-strip-types scripts/audit-abr.ts",
     "build:bin": "node --experimental-strip-types scripts/build-bin.ts",
+    "record:sources": "node --experimental-strip-types scripts/record-sources.ts",
     "prepublishOnly": "npm run typecheck && npm run build && npm run test:all"
   },
   "devDependencies": {

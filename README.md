@@ -14,6 +14,7 @@
 - **検索コア（npm）:** `npm install @soratochi/jgeobin`（ランタイム依存ゼロ・数十 KB）
 - **全国辞書バイナリ（GitHub Releases）:** リリースアセットから `jgeobin-jp-town.bin.br`（1.55 MiB）または `jgeobin-jp-town.bin`（5.29 MiB）を取得して配置するか、下記 Reproducible Build 手順でデジタル庁 ABR 原典から再生成してください。
   - Release を公開すると `.github/workflows/release-assets.yml` が ABR 公式配布元から全国データを取得してビルドし、`jgeobin-jp-town.bin` / `.bin.br` / `SOURCES.json`（取得 URL・Last-Modified・SHA-256）/ `SHA256SUMS.txt` を添付します（既存タグには Actions の手動実行で添付可能）。
+  - ヘッダの `dataDate` は ABR 町字マスター（`mt_town*.csv.zip`）の Last-Modified（JST 日付）です。手元でビルドする場合は `node --experimental-strip-types scripts/record-sources.ts --input <ABRディレクトリ> --output dist/SOURCES.json --head` で SOURCES.json を作り、`node --experimental-strip-types scripts/build-bin.ts ... --sources dist/SOURCES.json`（または `--data-date YYYYMMDD`）を実行します（Windows PowerShell の `npm run` は `--` を落としてフラグが npm に吸われるため、node を直接呼んでください）。どちらもない場合はビルド日を使わずエラーになります。
   - Release のダウンロード URL はリダイレクトされ CORS ヘッダがないため、ブラウザから直接 `fetch` せず、ビルド時に取得して同一オリジンの静的アセット（例：Cloudflare Pages、`Content-Encoding: br`）として配信してください。
 
 ## クイックスタート

@@ -62,32 +62,13 @@ jobs:
           done
           ls -l "$ABR_DIR"
 
-      - name: Record sources (URL, Last-Modified, ETag, SHA-256)
+      - name: Record sources (URL, Last-Modified, ETag, SHA-256, dataDate)
         run: |
-          node --input-type=module -e '
-            import fs from "node:fs"; import crypto from "node:crypto"; import path from "node:path";
-            const dir = process.env.ABR_DIR, base = process.env.ABR_BASE;
-            const files = fs.readdirSync(dir).filter((f) => f.endsWith(".zip")).sort().map((f) => {
-              const h = fs.readFileSync(path.join(dir, "_headers", f + ".txt"), "utf8");
-              const get = (k) => (h.match(new RegExp("^" + k + ":\\s*(.+)$", "gim")) ?? []).pop()?.replace(/^[^:]+:\s*/, "").trim() ?? null;
-              const buf = fs.readFileSync(path.join(dir, f));
-              const rel = f.startsWith("mt_town_pos_") ? "mt_town_pos/pref/" + f : "mt_town/" + f;
-              return { file: f, url: base + "/" + rel, lastModified: get("last-modified"), etag: get("etag"), bytes: buf.length, sha256: crypto.createHash("sha256").update(buf).digest("hex") };
-            });
-            fs.mkdirSync("dist", { recursive: true });
-            fs.writeFileSync("dist/SOURCES.json", JSON.stringify({
-              publisher: "デジタル庁 アドレス・ベース・レジストリ",
-              catalog: "https://dataset.address-br.digital.go.jp/",
-              terms: "https://www.digital.go.jp/policies/base_registry_address_tos",
-              fetchedAt: new Date().toISOString(),
-              workflowRun: process.env.GITHUB_SERVER_URL + "/" + process.env.GITHUB_REPOSITORY + "/actions/runs/" + process.env.GITHUB_RUN_ID,
-              files,
-            }, null, 2));
-          '
+          node --experimental-strip-types scripts/record-sources.ts --input "$ABR_DIR" --output dist/SOURCES.json
           head -c 1200 dist/SOURCES.json
 
-      - name: Build dictionary (strict verify + CRC inside build-bin)
-        run: npm run build:bin -- --input "$ABR_DIR" --output dist/jgeobin-jp-town.bin --allowlist config/approved-collisions.json --brotli
+      - name: Build dictionary (strict verify + CRC inside build-bin; header dataDate from SOURCES.json)
+        run: npm run build:bin -- --input "$ABR_DIR" --output dist/jgeobin-jp-town.bin --allowlist config/approved-collisions.json --sources dist/SOURCES.json --brotli
 
       - name: Typecheck and tests (unit + nationwide e2e / round trip against the new binary)
         run: |

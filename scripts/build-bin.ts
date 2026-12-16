@@ -22,6 +22,16 @@ import { buildJGeoBinFromAbr } from "../src/builder/build.ts";
 import { loadJGeoBin } from "../src/index.ts";
 import { isValidYmd, type SourcesManifest } from "../src/builder/sources.ts";
 
+function rejectUnknownArgs(unknown: readonly string[], script: string): void {
+  if (unknown.length === 0) return;
+  throw new Error(
+    `unknown arguments: ${unknown.join(" ")}\n` +
+      `The --flags were probably consumed by npm (PowerShell's npm.ps1 drops "--"). Run node directly:\n` +
+      `  node --experimental-strip-types ${script} --input ... --output ...\n` +
+      `or use "npm run <script> -- -- --input ..." / npm.cmd.`,
+  );
+}
+
 function parseArgs(argv: readonly string[]): {
   inputDir: string;
   outputPath: string;
@@ -38,6 +48,7 @@ function parseArgs(argv: readonly string[]): {
   let emitBrotli = false;
   let dataDate: number | undefined;
   let sourcesPath: string | undefined;
+  const unknown: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -48,7 +59,9 @@ function parseArgs(argv: readonly string[]): {
     else if (a === "--brotli") emitBrotli = true;
     else if (a === "--data-date" && i + 1 < argv.length) dataDate = Number(argv[++i]);
     else if (a === "--sources" && i + 1 < argv.length) sourcesPath = argv[++i]!;
+    else unknown.push(a!);
   }
+  rejectUnknownArgs(unknown, "scripts/build-bin.ts");
   return { inputDir, outputPath, allowlistPath, supplementPosDir, emitBrotli, dataDate, sourcesPath };
 }
 

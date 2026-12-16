@@ -14,16 +14,29 @@ import fs from "node:fs";
 import path from "node:path";
 import { abrUrlFor, dataDateFromFiles, type SourceFileRecord, type SourcesManifest } from "../src/builder/sources.ts";
 
+function rejectUnknownArgs(unknown: readonly string[], script: string): void {
+  if (unknown.length === 0) return;
+  throw new Error(
+    `unknown arguments: ${unknown.join(" ")}\n` +
+      `The --flags were probably consumed by npm (PowerShell's npm.ps1 drops "--"). Run node directly:\n` +
+      `  node --experimental-strip-types ${script} --input ... --output ...\n` +
+      `or use "npm run <script> -- -- --input ..." / npm.cmd.`,
+  );
+}
+
 function parseArgs(argv: readonly string[]): { input: string; output: string; head: boolean } {
   let input = "./data/raw/abr_all";
   let output = "./dist/SOURCES.json";
   let head = false;
+  const unknown: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--input" && i + 1 < argv.length) input = argv[++i]!;
     else if (a === "--output" && i + 1 < argv.length) output = argv[++i]!;
     else if (a === "--head") head = true;
+    else unknown.push(a!);
   }
+  rejectUnknownArgs(unknown, "scripts/record-sources.ts");
   return { input, output, head };
 }
 

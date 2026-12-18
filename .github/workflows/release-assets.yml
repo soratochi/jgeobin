@@ -39,6 +39,28 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
+      # Fail before the nationwide download/build when the preconditions
+      # do not hold, instead of at the upload step or mid-build:
+      #  - "gh release upload" needs an existing Release, not just a tag
+      #    (relevant for workflow_dispatch against a tag-only version).
+      #  - This workflow definition can be newer than the checked-out tag.
+      #    Tags cut before scripts/record-sources.ts and the --sources
+      #    flag existed (e.g. v0.1.0) cannot run the steps below; cut a new
+      #    tag, or decide explicitly to build old assets with newer tooling.
+      - name: Preflight (release exists, tag matches this workflow)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName > /dev/null; then
+            echo "::error::No GitHub Release exists for tag $TAG. Create the release first, or do not dispatch this workflow."
+            exit 1
+          fi
+          if [ ! -f scripts/record-sources.ts ] || ! grep -q -- '--sources' scripts/build-bin.ts; then
+            echo "::error::Tag $TAG predates scripts/record-sources.ts / build-bin --sources, so this workflow cannot build it as-is."
+            exit 1
+          fi
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

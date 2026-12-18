@@ -22,6 +22,32 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           cache: "npm"
 
-      - run: npm install -g npm@latest
-      - run: npm ci
-      - run: npm publish --provenance --access public
+      # npm versions are immutable: a tag created after a manual publish of
+      # the same version (or a rerun) must be a no-op, not a failed publish.
+      # Only a registry 404 means "not published yet"; any other non-200
+      # status fails the job instead of guessing.
+      - name: Check whether this version is already on npm
+        id: version
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const { name, version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (process.env.GITHUB_REF_TYPE === "tag" && process.env.GITHUB_REF_NAME !== `v${version}`) {
+              throw new Error(`tag ${process.env.GITHUB_REF_NAME} does not match package.json version ${version}`);
+            }
+            const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`;
+            const res = await fetch(url);
+            if (res.status !== 200 && res.status !== 404) {
+              throw new Error(`registry check failed: HTTP ${res.status} for ${url}`);
+            }
+            const exists = res.status === 200;
+            console.log(exists ? `${name}@${version} is already on npm; skipping publish.` : `${name}@${version} is not on npm yet.`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `exists=${exists}\n`);
+          '
+
+      - if: steps.version.outputs.exists != 'true'
+        run: npm install -g npm@latest
+      - if: steps.version.outputs.exists != 'true'
+        run: npm ci
+      - if: steps.version.outputs.exists != 'true'
+        run: npm publish --provenance --access public

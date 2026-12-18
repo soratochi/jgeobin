@@ -1,0 +1,48 @@
+# Dependabot 設定案 for soratochi/jgeobin
+# 配置先: リポジトリ直下の .github/dependabot.yml
+#
+# 方針:
+# - 対象は devDependencies（typescript / @types/node）と GitHub Actions のみ
+#   （ランタイム依存はゼロなので、npm 側で上がってくるのは開発用だけ）
+# - 週1回・月曜朝にまとめて確認し、細かい更新はグループ化して PR 数を抑える
+# - メジャー更新も自動で PR は作るが、マージは必ず手動（auto-merge は使わない）
+
+version: 2
+
+updates:
+  # npm: typescript と @types/node（+ 型用の undici-types）
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions: checkout / setup-node / upload-artifact など
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Tokyo"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

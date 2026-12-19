@@ -1,0 +1,22 @@
+name: Privacy
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node .github/privacy/guard.mjs history
+      - run: node .github/privacy/test.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run privacy:pack

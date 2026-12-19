@@ -56,7 +56,9 @@
     "audit:abr": "node --experimental-strip-types scripts/audit-abr.ts",
     "build:bin": "node --experimental-strip-types scripts/build-bin.ts",
     "record:sources": "node --experimental-strip-types scripts/record-sources.ts",
-    "prepublishOnly": "npm run typecheck && npm run build && npm run test:all"
+    "prepublishOnly": "node .github/privacy/guard.mjs publish && npm run typecheck && npm run build && npm run test:all && npm run privacy:pack",
+    "privacy:pack": "node .github/privacy/guard.mjs pack",
+    "postpublish": "node .github/privacy/guard.mjs public"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

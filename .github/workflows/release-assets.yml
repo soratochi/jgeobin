@@ -103,6 +103,15 @@ jobs:
           sha256sum jgeobin-jp-town.bin jgeobin-jp-town.bin.br SOURCES.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Check distribution files (including builds from older tags)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: privacy-tools
+          persist-credentials: false
+          sparse-checkout: .github/privacy
+      - run: node privacy-tools/.github/privacy/guard.mjs files dist/jgeobin-jp-town.bin dist/jgeobin-jp-town.bin.br dist/SOURCES.json dist/SHA256SUMS.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: jgeobin-jp-town-${{ env.TAG }}

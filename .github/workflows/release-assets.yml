@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to attach assets to (e.g. v0.1.1)"
+        description: "Existing release tag to attach assets to (e.g. v0.1.0)"
         required: true
 
 permissions:
@@ -39,12 +39,15 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      # Fail before the nationwide download/build when no GitHub Release exists.
-      # For tags cut before scripts/record-sources.ts and build-bin --sources
-      # existed (e.g. v0.1.0), reuse only those tooling files from main while
-      # keeping the tag's own core/builder sources.
-      - name: Preflight (release exists, detect legacy tag tooling)
-        id: preflight
+      # Fail before the nationwide download/build when the preconditions
+      # do not hold, instead of at the upload step or mid-build:
+      #  - "gh release upload" needs an existing Release, not just a tag
+      #    (relevant for workflow_dispatch against a tag-only version).
+      #  - This workflow definition can be newer than the checked-out tag.
+      #    Tags cut before scripts/record-sources.ts and the --sources
+      #    flag existed (e.g. v0.1.0) cannot run the steps below; cut a new
+      #    tag, or decide explicitly to build old assets with newer tooling.
+      - name: Preflight (release exists, tag matches this workflow)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -54,35 +57,9 @@ jobs:
             exit 1
           fi
           if [ ! -f scripts/record-sources.ts ] || ! grep -q -- '--sources' scripts/build-bin.ts; then
-            echo "legacy_tooling=true" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG predates scripts/record-sources.ts / build-bin --sources; fetching tooling from main."
-          else
-            echo "legacy_tooling=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Tag $TAG predates scripts/record-sources.ts / build-bin --sources, so this workflow cannot build it as-is."
+            exit 1
           fi
-
-      - name: Checkout source-recording tooling from main for legacy tags
-        if: steps.preflight.outputs.legacy_tooling == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: build-tools
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/record-sources.ts
-            scripts/build-bin.ts
-            src/builder/sources.ts
-            src/builder/zip-csv.ts
-          sparse-checkout-cone-mode: false
-
-      - name: Install source-recording tooling for legacy tags
-        if: steps.preflight.outputs.legacy_tooling == 'true'
-        run: |
-          set -euo pipefail
-          cp build-tools/scripts/record-sources.ts scripts/record-sources.ts
-          cp build-tools/scripts/build-bin.ts scripts/build-bin.ts
-          cp build-tools/src/builder/sources.ts src/builder/sources.ts
-          cp build-tools/src/builder/zip-csv.ts src/builder/zip-csv.ts
-          rm -rf build-tools
 
       - uses: actions/setup-node@v4
         with:

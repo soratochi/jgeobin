@@ -4,6 +4,7 @@ import { computeJGeoBinCrc32 } from "../core/crc32.ts";
 import { DEFAULT_FOLD, applyFold } from "../core/fold.ts";
 import { preprocessLayer1 } from "../core/normalize.ts";
 import { formatLgCode6 } from "../core/pref.ts";
+import { isValidYmd } from "./sources.ts";
 import {
   CSV_COLUMN_ALIASES,
   type PosField,
@@ -20,7 +21,7 @@ export interface BuildOptions {
   readonly inputDir: string;
   readonly allowlistPath?: string;
   readonly supplementPosDir?: string;
-  readonly dataDate?: number;
+  readonly dataDate: number;
   readonly logger?: (msg: string) => void;
 }
 
@@ -266,6 +267,9 @@ function loadSupplementPos(dir?: string): Map<string, PosCoord> {
 }
 
 export function buildJGeoBinFromAbr(options: BuildOptions): BuildResult {
+  if (!isValidYmd(options.dataDate)) {
+    throw new Error(`Invalid dataDate (expected YYYYMMDD): ${options.dataDate}`);
+  }
   const log = options.logger ?? (() => {});
   const files = collectCsvAndZipFiles(options.inputDir);
   if (files.length === 0) {
@@ -1023,17 +1027,13 @@ export function buildJGeoBinFromAbr(options: BuildOptions): BuildResult {
   const binBuf = Buffer.alloc(totalBytes);
   const dv = new DataView(binBuf.buffer, binBuf.byteOffset, binBuf.byteLength);
 
-  const now = new Date();
-  const defaultDate =
-    now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
-
   dv.setUint32(0x00, 0x4a47454f, false);
   dv.setUint16(0x04, 1, true);
   dv.setUint16(0x06, 0, true);
   dv.setUint32(0x08, (E > 0 ? 0x08 : 0x00) | 0x04, true); // bit2=CRC-32 valid
   dv.setUint32(0x0c, totalBytes, true);
   dv.setUint32(0x10, 10000, true);
-  dv.setUint32(0x14, options.dataDate ?? defaultDate, true);
+  dv.setUint32(0x14, options.dataDate, true);
   dv.setUint16(0x18, layout.length, true);
   dv.setUint16(0x1a, 64, true);
   dv.setUint32(0x1c, 0, true);

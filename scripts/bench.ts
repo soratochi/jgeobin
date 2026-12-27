@@ -18,9 +18,10 @@ import {
   loadJGeoBin,
 } from "../src/index.ts";
 
-const BIN_PATH = path.resolve("./dist/jgeobin-jp-town.bin");
+const BIN_PATH = path.resolve(process.env["JGEOBIN_BIN_PATH"] ?? "./dist/jgeobin-jp-town.bin");
 const BR_PATH = `${BIN_PATH}.br`;
-const REPORT_PATH = path.resolve("./docs/benchmark-report.md");
+const REPORT_REL = "./docs/benchmark-report.md";
+const REPORT_PATH = path.resolve(REPORT_REL);
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -32,9 +33,55 @@ function fmt(n: number, digits = 2): string {
   return n.toFixed(digits);
 }
 
+interface BatchEntry {
+  readonly prefIdx: number;
+  readonly pref: string;
+  readonly parentName: string;
+  readonly muniName: string;
+  readonly fullPrefix: string;
+  readonly muniPrefixNoPref: string;
+  readonly oaza: string;
+  readonly st: number;
+  readonly chomeNum: number;
+  readonly suffix: string;
+  readonly isWard: boolean;
+  readonly hasZeroSibling: boolean;
+}
+
+const KANJI_DIGIT = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"] as const;
+
+function toKanjiChome(n: number): string | null {
+  if (!Number.isInteger(n) || n < 1 || n > 99) return null;
+  if (n < 10) return KANJI_DIGIT[n]!;
+  const tens = Math.floor(n / 10);
+  const ones = n % 10;
+  return `${tens === 1 ? "" : KANJI_DIGIT[tens]!}十${ones === 0 ? "" : KANJI_DIGIT[ones]!}`;
+}
+
+function roundRobinFlatten(groups: readonly (readonly BatchEntry[])[]): BatchEntry[] {
+  const out: BatchEntry[] = [];
+  let round = 0;
+  while (true) {
+    let added = false;
+    for (let p = 0; p < groups.length; p++) {
+      const list = groups[p]!;
+      if (round < list.length) {
+        out.push(list[round]!);
+        added = true;
+      }
+    }
+    if (!added) break;
+    round++;
+  }
+  return out;
+}
+
 function main(): void {
+  const dryRun = process.argv.includes("--dry-run");
   const brBuf = fs.readFileSync(BR_PATH);
   const rawBuf = fs.readFileSync(BIN_PATH);
+  const brMiB = fmt(brBuf.byteLength / 1048576, 3);
+  const rawMiB = fmt(rawBuf.byteLength / 1048576, 3);
 
   // --------------------------------------------------------------------------
   // 1. コールドスタート内訳 & メモリ増分
@@ -124,67 +171,159 @@ function main(): void {
 
   // --------------------------------------------------------------------------
   // 3. 10 万件混合バッチスループット
+  //    全国 47 都道府県ラウンドロビン均等抽出（標準 60% / 表記ゆれ 15% / 実区省略 10% / 県名省略 10% / 実降格 5%）
   // --------------------------------------------------------------------------
-  const batchQueries: string[] = [];
   const M = db.header.muniCount;
+  const allByPref: BatchEntry[][] = Array.from({ length: 47 }, () => []);
+  const wardByPref: BatchEntry[][] = Array.from({ length: 47 }, () => []);
+  const degradeByPref: BatchEntry[][] = Array.from({ length: 47 }, () => []);
 
-  // 実データから決定論的に 10 万件をサンプリング（標準 60% / 表記ゆれ 15% / 区省略 10% / 県省略 10% / 不一致 5%）
-  let cursor = 0;
-  for (let m = 0; m < M && batchQueries.length < 100_000; m++) {
+  for (let m = 0; m < M; m++) {
     const oStart = db.muni.oazaStart[m]!;
     const oEnd = db.muni.oazaStart[m + 1]!;
     if (oStart >= oEnd) continue;
-    const pref = PREF_NAMES[db.muni.prefIdx[m]!]!;
+    const prefIdx = db.muni.prefIdx[m]!;
+    const pref = PREF_NAMES[prefIdx]!;
     const isWard = (db.muni.flags[m]! & 0x02) !== 0;
     const parentName = isWard ? db.muniNames[db.muni.parentMuni[m]!]! : "";
     const muniName = db.muniNames[m]!;
     const fullPrefix = isWard ? `${pref}${parentName}${muniName}` : `${pref}${muniName}`;
+    const muniPrefixNoPref = isWard ? `${parentName}${muniName}` : muniName;
 
-    for (let g = oStart; g < oEnd && batchQueries.length < 100_000; g++) {
-      const oaza = decodeSpan(db.pool, db.oaza.nameSpan[g]!);
-      const st = db.oaza.suffixType[g]!;
-      const sStart = db.oaza.slotStart[g]!;
-      const sEnd = db.oaza.slotStart[g + 1]!;
-      const slotIdx = sEnd > sStart + 1 ? sStart + 1 : sStart;
-      const chomeNum = db.slot.chomeNum[slotIdx]!;
-      const suffix =
-        chomeNum <= 0xfffd ? formatChomeLabel(st, chomeNum) : "";
-
-      const bucket = cursor % 20;
-      cursor++;
-      if (bucket < 12) {
-        // 標準 (60%)
-        batchQueries.push(`${fullPrefix}${oaza}${suffix}1-2`);
-      } else if (bucket < 15) {
-        // 表記ゆれ・全角数字 (15%)
-        batchQueries.push(`${fullPrefix}${oaza}${suffix}１－２`);
-      } else if (bucket < 17) {
-        // 区省略（行政区のみ、それ以外は標準）(10%)
-        batchQueries.push(isWard ? `${pref}${parentName}${oaza}${suffix}` : `${fullPrefix}${oaza}${suffix}`);
-      } else if (bucket < 19) {
-        // 県名省略 (10%)
-        batchQueries.push(isWard ? `${parentName}${muniName}${oaza}${suffix}` : `${muniName}${oaza}${suffix}`);
-      } else {
-        // 不一致・存在しない丁目 (5%)
-        batchQueries.push(`${fullPrefix}${oaza}99丁目`);
+    let g = oStart;
+    while (g < oEnd) {
+      const keySpan = db.oaza.keySpan[g]!;
+      let gEnd = g + 1;
+      while (gEnd < oEnd && db.oaza.keySpan[gEnd] === keySpan) gEnd++;
+      let hasZeroSibling = false;
+      for (let k = g; k < gEnd; k++) {
+        if (db.oaza.suffixType[k] === 0) {
+          hasZeroSibling = true;
+          break;
+        }
       }
+      for (let k = g; k < gEnd; k++) {
+        const oaza = decodeSpan(db.pool, db.oaza.nameSpan[k]!);
+        const st = db.oaza.suffixType[k]!;
+        const sStart = db.oaza.slotStart[k]!;
+        const sEnd = db.oaza.slotStart[k + 1]!;
+        const slotIdx = sEnd > sStart + 1 ? sStart + 1 : sStart;
+        const chomeNum = db.slot.chomeNum[slotIdx]!;
+        const suffix = chomeNum <= 0xfffd ? formatChomeLabel(st, chomeNum) : "";
+        const entry: BatchEntry = {
+          prefIdx,
+          pref,
+          parentName,
+          muniName,
+          fullPrefix,
+          muniPrefixNoPref,
+          oaza,
+          st,
+          chomeNum,
+          suffix,
+          isWard,
+          hasZeroSibling,
+        };
+        allByPref[prefIdx]!.push(entry);
+        if (isWard) wardByPref[prefIdx]!.push(entry);
+        if (st !== 0 && !hasZeroSibling && db.oaza.parentRel[k] === 0 && !oaza.startsWith("大字") && !oaza.startsWith("字")) {
+          degradeByPref[prefIdx]!.push(entry);
+        }
+      }
+      g = gEnd;
     }
   }
-  // 念のため 100,000 件に満たない場合は先頭から循環補完
-  let padIdx = 0;
-  while (batchQueries.length < 100_000) {
-    batchQueries.push(batchQueries[padIdx++]!);
+
+  const allPool = roundRobinFlatten(allByPref);
+  const wardPool = roundRobinFlatten(wardByPref);
+  const degradePool = roundRobinFlatten(degradeByPref);
+  if (allPool.length === 0 || wardPool.length === 0 || degradePool.length === 0) {
+    throw new Error("Insufficient nationwide data to construct 100k mixed benchmark pools");
+  }
+
+  const TOTAL_QUERIES = 100_000;
+  const batchQueries: string[] = new Array<string>(TOTAL_QUERIES);
+  const queryKinds = new Uint8Array(TOTAL_QUERIES); // 0:std, 1:variant, 2:wardOmit, 3:prefOmit, 4:degrade
+  const prefsCovered = new Set<number>();
+  let allIdx = 0;
+  let wardIdx = 0;
+  let degradeIdx = 0;
+  let stdCount = 0;
+  let variantCount = 0;
+  let wardOmitCount = 0;
+  let prefOmitCount = 0;
+  let degradeCount = 0;
+
+  for (let i = 0; i < TOTAL_QUERIES; i++) {
+    const bucket = i % 20;
+    if (bucket < 12) {
+      // 標準 (60%)
+      const e = allPool[allIdx++ % allPool.length]!;
+      prefsCovered.add(e.prefIdx);
+      batchQueries[i] = `${e.fullPrefix}${e.oaza}${e.suffix}1-2`;
+      queryKinds[i] = 0;
+      stdCount++;
+    } else if (bucket < 15) {
+      // 表記ゆれ：全角数字・長音ハイフン・漢数字丁目/地割 (15%)
+      const e = allPool[allIdx++ % allPool.length]!;
+      prefsCovered.add(e.prefIdx);
+      const kanji = e.chomeNum <= 0xfffd && variantCount % 3 === 0 ? toKanjiChome(e.chomeNum) : null;
+      const variantSuffix =
+        kanji !== null && e.st === 1
+          ? `${kanji}丁目`
+          : kanji !== null && e.st === 2
+            ? `${kanji}丁`
+            : kanji !== null && e.st === 3
+              ? `第${kanji}地割`
+              : e.suffix;
+      const banchi = variantCount % 2 === 0 ? "１－２" : "１ー２";
+      batchQueries[i] = `${e.fullPrefix}${e.oaza}${variantSuffix}${banchi}`;
+      queryKinds[i] = 1;
+      variantCount++;
+    } else if (bucket < 17) {
+      // 実区省略 (10%)
+      const e = wardPool[wardIdx++ % wardPool.length]!;
+      prefsCovered.add(e.prefIdx);
+      batchQueries[i] = `${e.pref}${e.parentName}${e.oaza}${e.suffix}`;
+      queryKinds[i] = 2;
+      wardOmitCount++;
+    } else if (bucket < 19) {
+      // 県名省略 (10%)
+      const e = allPool[allIdx++ % allPool.length]!;
+      prefsCovered.add(e.prefIdx);
+      batchQueries[i] = `${e.muniPrefixNoPref}${e.oaza}${e.suffix}`;
+      queryKinds[i] = 3;
+      prefOmitCount++;
+    } else {
+      // 不一致・存在しない丁目→実降格 (5%)
+      const e = degradePool[degradeIdx++ % degradePool.length]!;
+      prefsCovered.add(e.prefIdx);
+      batchQueries[i] = `${e.fullPrefix}${e.oaza}${formatChomeLabel(e.st, 999)}`;
+      queryKinds[i] = 4;
+      degradeCount++;
+    }
   }
 
   const batchRuns: number[] = [];
+  let actualDegraded = 0;
   for (let run = 0; run < 5; run++) {
     let matched = 0;
+    let degraded = 0;
     const t0 = performance.now();
     for (let i = 0; i < batchQueries.length; i++) {
-      if (geocoder.geocode(batchQueries[i]!).matchLevel !== "none") matched++;
+      const res = geocoder.geocode(batchQueries[i]!);
+      if (res.matchLevel !== "none") matched++;
+      if (
+        run === 0 &&
+        queryKinds[i] === 4 &&
+        (res.matchLevel === "none" || res.matchLevel === "muni" || res.matchLevel === "ward")
+      ) {
+        degraded++;
+      }
     }
     const ms = performance.now() - t0;
     if (matched === 0) throw new Error("unexpected 0 matches");
+    if (run === 0) actualDegraded = degraded;
     batchRuns.push(ms);
   }
   const batchFirstMs = batchRuns[0]!;
@@ -209,7 +348,7 @@ function main(): void {
     "",
     "| フェーズ | 実測値 | 備考 |",
     "| :--- | ---: | :--- |",
-    `| Brotli 展開（\`.bin.br\` → \`Buffer\`） | **${fmt(decompressMedian)} ms** | 5 回中央値（1.554 MiB → 5.291 MiB） |`,
+    `| Brotli 展開（\`.bin.br\` → \`Buffer\`） | **${fmt(decompressMedian)} ms** | 5 回中央値（${brMiB} MiB → ${rawMiB} MiB） |`,
     `| \`loadJGeoBin\`（通常ロード＋§6.2 必須検証＋逆引き Map） | **${fmt(loadNormalMedian)} ms** | 初回 ${fmt(loadNormalFirstMs)} ms、5 回中央値 |`,
     `| \`loadJGeoBin\`（\`strictVerify: true\` + \`verifyChecksum: true\`） | **${fmt(loadStrictMedian)} ms** | CRC-32＋SLOT 全件＋parentRel 最長性検証 |`,
     `| ロード後メモリ増分（\`heapUsed\` / \`rss\`） | **+${fmt(heapDeltaMiB)} MiB / +${fmt(rssDeltaMiB)} MiB** | ゼロコピービュー＋自治体キャッシュ＋逆引き Map |`,
@@ -227,7 +366,7 @@ function main(): void {
     "",
     "## 3. 10 万件混合バッチスループット",
     "",
-    "構成：全国実データ由来 100,000 件（標準 60% / 全角表記ゆれ 15% / 区省略 10% / 県名省略 10% / 不一致 5%）。",
+    `構成：全国 ${prefsCovered.size} 都道府県ラウンドロビン均等抽出 ${TOTAL_QUERIES.toLocaleString("en-US")} 件（標準 ${stdCount.toLocaleString("en-US")} / 表記ゆれ ${variantCount.toLocaleString("en-US")} / 実区省略 ${wardOmitCount.toLocaleString("en-US")} / 県名省略 ${prefOmitCount.toLocaleString("en-US")} / 実降格 ${actualDegraded.toLocaleString("en-US")} [${degradeCount.toLocaleString("en-US")} 件中]）。`,
     "",
     "| 指標 | 実測値 |",
     "| :--- | ---: |",
@@ -238,8 +377,18 @@ function main(): void {
     "",
   ].join("\n");
 
-  fs.writeFileSync(REPORT_PATH, md, "utf8");
-  console.log(`[JGeoBin Bench] 完了 -> ${REPORT_PATH}`);
+  if (!dryRun) {
+    fs.writeFileSync(REPORT_PATH, md, "utf8");
+    console.log(`[JGeoBin Bench] 完了 -> ${REPORT_REL}`);
+  } else {
+    console.log("[JGeoBin Bench] dry-run 完了（レポート未書き込み）");
+  }
+  console.log(
+    `  Size: bin=${rawBuf.byteLength} B (${rawMiB} MiB), br=${brBuf.byteLength} B (${brMiB} MiB)`,
+  );
+  console.log(
+    `  Pool: prefs=${prefsCovered.size}/47, std=${stdCount}, variant=${variantCount}, wardOmit=${wardOmitCount}, prefOmit=${prefOmitCount}, degrade=${degradeCount} (actualDegraded=${actualDegraded})`,
+  );
   console.log(
     `  ColdStart: br=${fmt(decompressMedian)}ms, load=${fmt(loadNormalMedian)}ms, strict=${fmt(loadStrictMedian)}ms, heap=+${fmt(heapDeltaMiB)}MiB`,
   );

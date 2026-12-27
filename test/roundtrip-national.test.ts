@@ -12,7 +12,7 @@ import {
   loadJGeoBin,
 } from "../src/index.ts";
 
-const BIN_PATH = path.resolve("./dist/jgeobin-jp-town.bin");
+const BIN_PATH = path.resolve(process.env["JGEOBIN_BIN_PATH"] ?? "./dist/jgeobin-jp-town.bin");
 
 describe("Nationwide Full Roundtrip (All MUNI / OAZA / SLOT)", { skip: !fs.existsSync(BIN_PATH) }, () => {
   it("roundtrips every single OAZA and SLOT in dist/jgeobin-jp-town.bin", () => {
@@ -25,6 +25,8 @@ describe("Nationwide Full Roundtrip (All MUNI / OAZA / SLOT)", { skip: !fs.exist
     let totalSlots = 0;
     let passedSlots = 0;
     let ambiguousPasses = 0;
+    let chomeSlots = 0;
+    let chomeDemotions = 0;
     const failures: string[] = [];
 
     const t0 = performance.now();
@@ -51,12 +53,14 @@ describe("Nationwide Full Roundtrip (All MUNI / OAZA / SLOT)", { skip: !fs.exist
         for (let s = sStart; s < sEnd; s++) {
           totalSlots++;
           const chomeNum = db.slot.chomeNum[s]!;
+          const isExplicitChome = chomeNum <= 0xfffd;
           let query: string;
           if (chomeNum === 0xffff) {
             query = `${muniPrefix}${oazaName}`;
           } else if (chomeNum === 0xfffe) {
             query = `${muniPrefix}${oazaName}1番地`;
           } else {
+            chomeSlots++;
             query = `${muniPrefix}${oazaName}${formatChomeLabel(suffixType, chomeNum)}`;
           }
 
@@ -68,6 +72,13 @@ describe("Nationwide Full Roundtrip (All MUNI / OAZA / SLOT)", { skip: !fs.exist
           const expectedLon = hasCoord ? scratch[1]! : null;
 
           const res = geocoder.geocode(query);
+          if (isExplicitChome && res.matchLevel !== "chome") {
+            chomeDemotions++;
+            if (failures.length < 20) {
+              failures.push(`DEMOTION q="${query}" topLevel=${res.matchLevel} oaza=${res.oaza} rest="${res.rest}"`);
+            }
+          }
+
           let ok = false;
           if (res.ambiguous) {
             ok = res.candidates.some(
@@ -101,11 +112,13 @@ describe("Nationwide Full Roundtrip (All MUNI / OAZA / SLOT)", { skip: !fs.exist
     const elapsedMs = performance.now() - t0;
     console.log(
       `[Roundtrip] passed=${passedSlots}/${totalSlots} (ambiguous=${ambiguousPasses}), ` +
+        `chomeSlots=${chomeSlots}, chomeDemotions=${chomeDemotions}, ` +
         `failed=${totalSlots - passedSlots}, elapsed=${elapsedMs.toFixed(1)}ms (${((elapsedMs * 1000) / totalSlots).toFixed(2)} us/query)`,
     );
     if (failures.length > 0) {
       console.error("First failures:\n" + failures.join("\n"));
     }
     assert.equal(passedSlots, totalSlots, `Failed ${totalSlots - passedSlots} / ${totalSlots} slots`);
+    assert.equal(chomeDemotions, 0, `Expected 0 explicit chome top-level demotions, got ${chomeDemotions}`);
   });
 });

@@ -40,7 +40,8 @@ export function abrUrlFor(file: string): string | null {
 
 /** True for town-master files (names), which define dataDate. */
 export function isTownMasterFile(file: string): boolean {
-  return /^mt_town(_all|_pref\d{2})\.csv(\.zip)?$/.test(file);
+  const base = file.replaceAll("\\", "/").split("/").pop() ?? file;
+  return /^mt_town(_all|_pref\d{2})\.csv(\.zip)?$/.test(base);
 }
 
 /** RFC 7231 HTTP date -> YYYYMMDD in JST (UTC+9), or null. */

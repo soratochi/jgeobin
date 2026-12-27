@@ -24,22 +24,28 @@ export function parseKanjiNumber(str: string): number | null {
   if (str.length === 0) return null;
   let val = 0;
   if (str.includes("十") || str.includes("百")) {
-    let cur = 0;
+    let seenHyaku = false;
+    let seenJu = false;
+    let digit: number | null = null;
     for (let i = 0; i < str.length; i++) {
       const ch = str[i]!;
       if (ch === "百") {
-        val += (cur === 0 ? 1 : cur) * 100;
-        cur = 0;
+        if (seenHyaku || seenJu || digit === 0) return null;
+        val += (digit ?? 1) * 100;
+        digit = null;
+        seenHyaku = true;
       } else if (ch === "十") {
-        val += (cur === 0 ? 1 : cur) * 10;
-        cur = 0;
+        if (seenJu || digit === 0) return null;
+        val += (digit ?? 1) * 10;
+        digit = null;
+        seenJu = true;
       } else {
         const d = KANJI_DIGITS[ch];
-        if (d === undefined) return null;
-        cur = cur * 10 + d;
+        if (d === undefined || d === 0 || digit !== null) return null;
+        digit = d;
       }
     }
-    val += cur;
+    val += digit ?? 0;
   } else {
     for (let i = 0; i < str.length; i++) {
       const d = KANJI_DIGITS[str[i]!];

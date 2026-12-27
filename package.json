@@ -1,6 +1,6 @@
 {
   "name": "@soratochi/jgeobin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency offline Japanese town/chome-level geocoder powered by TypedArray zero-copy binary views (JGeoBin v1.0)",
   "license": "MIT",
   "keywords": [

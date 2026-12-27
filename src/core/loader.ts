@@ -100,6 +100,29 @@ function validateSpan(span: number, poolLength: number, label: string): void {
   }
 }
 
+const MAX_ABS_LAT_Q = 900_000;
+const MAX_ABS_LON_Q = 1_800_000;
+
+function validateFoldedKeySpan(pool: Uint16Array, span: number, index: number): void {
+  const off = span & 0x00ff_ffff;
+  const len = span >>> 24;
+  for (let k = 0; k < len; k++) {
+    const c = pool[off + k]!;
+    if (DEFAULT_FOLD[c] !== c) {
+      throw new RangeError(`Unfolded character 0x${c.toString(16)} in keySpan at index ${index}`);
+    }
+    if (c >= 0xfe00 && c <= 0xfe0f) {
+      throw new RangeError(`IVS selector 0x${c.toString(16)} in keySpan at index ${index}`);
+    }
+    if (c === 0xdb40 && k + 1 < len) {
+      const lo = pool[off + k + 1]!;
+      if (lo >= 0xdd00 && lo <= 0xddef) {
+        throw new RangeError(`IVS surrogate sequence in keySpan at index ${index}`);
+      }
+    }
+  }
+}
+
 function validateSearchBlock(
   pool: Uint16Array,
   spans: Uint32Array,
@@ -107,20 +130,27 @@ function validateSearchBlock(
   start: number,
   end: number,
   strictVerify: boolean,
+  allowDuplicates: boolean,
 ): void {
   const poolLen = pool.length;
+  const prefixStack: number[] = [];
   for (let i = start; i < end; i++) {
     const curSpan = spans[i]!;
     validateSpan(curSpan, poolLen, "keySpan");
+    const sameAsPrev = i > start && curSpan === spans[i - 1]!;
 
     if (i > start) {
       const prevSpan = spans[i - 1]!;
       const cmp = compareSpansInPool(pool, prevSpan, curSpan);
       const curRel = rel[i]!;
       const prevRel = rel[i - 1]!;
+      if (cmp === 0 && !allowDuplicates) {
+        throw new RangeError(`Duplicate keySpan in non-duplicate search block at index ${i}`);
+      }
       const ok =
         cmp < 0 ||
-        (cmp === 0 &&
+        (allowDuplicates &&
+          cmp === 0 &&
           prevSpan === curSpan &&
           ((curRel === 0 && prevRel === 0) ||
             (curRel > 0 && prevRel > 0 && i - curRel === i - 1 - prevRel)));
@@ -146,24 +176,25 @@ function validateSearchBlock(
     }
 
     if (strictVerify) {
-      // 最長真接頭辞の末尾行であることを全件検証
-      let expectedP = -1;
-      let bestLen = 0;
-      for (let q = start; q < i; q++) {
-        const qSpan = spans[q]!;
-        if (isStrictPrefixInPool(pool, qSpan, curSpan)) {
-          const qLen = qSpan >>> 24;
-          if (qLen >= bestLen) {
-            bestLen = qLen;
-            expectedP = q;
-          }
+      if (!sameAsPrev) {
+        validateFoldedKeySpan(pool, curSpan, i);
+        // 単調スタックによる最長真接頭辞末尾の線形検証（O(N * L)）
+        while (
+          prefixStack.length > 0 &&
+          !isStrictPrefixInPool(pool, spans[prefixStack[prefixStack.length - 1]!]!, curSpan)
+        ) {
+          prefixStack.pop();
         }
-      }
-      const actualP = step === 0 ? -1 : i - step;
-      if (actualP !== expectedP) {
-        throw new RangeError(
-          `parentRel is not longest strict prefix tail at index ${i} (expected=${expectedP}, actual=${actualP})`,
-        );
+        const expectedP = prefixStack.length > 0 ? prefixStack[prefixStack.length - 1]! : -1;
+        const actualP = step === 0 ? -1 : i - step;
+        if (actualP !== expectedP) {
+          throw new RangeError(
+            `parentRel is not longest strict prefix tail at index ${i} (expected=${expectedP}, actual=${actualP})`,
+          );
+        }
+        prefixStack.push(i);
+      } else {
+        prefixStack[prefixStack.length - 1] = i;
       }
     }
   }
@@ -304,6 +335,9 @@ export function loadJGeoBin(
   if (((flags >>> 3) & 1) !== (extCoordCount > 0 ? 1 : 0)) {
     throw new RangeError("Header flags.bit3 does not match extCoordCount > 0");
   }
+  if ((sourceId & ~0x07) !== 0) {
+    throw new RangeError(`Unsupported or reserved header sourceId: 0x${sourceId.toString(16)}`);
+  }
   for (let r = 0x38; r < 0x40; r++) {
     if (dv.getUint8(r) !== 0) {
       throw new RangeError(`Non-zero reserved header byte at 0x${r.toString(16)}`);
@@ -387,6 +421,9 @@ export function loadJGeoBin(
     if (sec === undefined) {
       throw new RangeError(`Missing required section: 0x${logicalId.toString(16)}`);
     }
+    if (!sec.required) {
+      throw new RangeError(`Known section 0x${logicalId.toString(16)} must have required=1`);
+    }
     if (expectedCount !== null && sec.elemCount !== expectedCount) {
       throw new RangeError(
         `Section 0x${logicalId.toString(16)} elemCount mismatch: ${sec.elemCount} !== ${expectedCount}`,
@@ -463,6 +500,28 @@ export function loadJGeoBin(
     if (!isParent && (muni.wardStart[m] !== 0 || muni.wardCount[m] !== 0)) {
       throw new RangeError(`Non-parent city has wardStart/wardCount at ${m}`);
     }
+    if (strictVerify) {
+      const lg5 = muni.lgCode5[m]!;
+      const pIdx = muni.prefIdx[m]!;
+      if (lg5 < 1000 || lg5 > 47999 || Math.floor(lg5 / 1000) !== pIdx + 1) {
+        throw new RangeError(`MUNI.lgCode5 ${lg5} does not match prefIdx ${pIdx} at ${m}`);
+      }
+      const bLat = muni.baseLat[m]!;
+      const bLon = muni.baseLon[m]!;
+      if (bLat < -MAX_ABS_LAT_Q || bLat > MAX_ABS_LAT_Q || bLon < -MAX_ABS_LON_Q || bLon > MAX_ABS_LON_Q) {
+        throw new RangeError(`MUNI base coordinate out of geographic range at ${m} (${bLat}, ${bLon})`);
+      }
+    }
+  }
+
+  if (strictVerify) {
+    for (let e = 0; e < E; e++) {
+      const ey = extLat[e]!;
+      const ex = extLon[e]!;
+      if (ey < -MAX_ABS_LAT_Q || ey > MAX_ABS_LAT_Q || ex < -MAX_ABS_LON_Q || ex > MAX_ABS_LON_Q) {
+        throw new RangeError(`COORD_EXT coordinate out of geographic range at ${e} (${ey}, ${ex})`);
+      }
+    }
   }
 
   const muniStart = new Uint32Array(48);
@@ -492,7 +551,7 @@ export function loadJGeoBin(
     const nwEnd = nonWardEnd[p]!;
     const pEnd = muniStart[p + 1]!;
 
-    validateSearchBlock(pool, muni.keySpan, muni.parentRel, pStart, nwEnd, strictVerify);
+    validateSearchBlock(pool, muni.keySpan, muni.parentRel, pStart, nwEnd, strictVerify, false);
 
     const wardBlocks: Array<{ start: number; end: number; parent: number }> = [];
     for (let m = pStart; m < nwEnd; m++) {
@@ -517,7 +576,7 @@ export function loadJGeoBin(
           throw new RangeError(`Ward ${w} parentMuni mismatch (expected ${blk.parent})`);
         }
       }
-      validateSearchBlock(pool, muni.keySpan, muni.parentRel, blk.start, blk.end, strictVerify);
+      validateSearchBlock(pool, muni.keySpan, muni.parentRel, blk.start, blk.end, strictVerify, false);
       cursor = blk.end;
     }
     if (cursor !== pEnd) {
@@ -535,7 +594,7 @@ export function loadJGeoBin(
     if (s > e) {
       throw new RangeError(`MUNI.oazaStart not monotonic at ${m}`);
     }
-    validateSearchBlock(pool, oaza.keySpan, oaza.parentRel, s, e, strictVerify);
+    validateSearchBlock(pool, oaza.keySpan, oaza.parentRel, s, e, strictVerify, true);
   }
 
   // OAZA 列属性・slotStart CSR 狭義単調増加・先頭スロット 0xFFFF 検証
@@ -560,18 +619,56 @@ export function loadJGeoBin(
     }
   }
 
-  // strictVerify 時：SLOT 座標全件検証
+  // strictVerify 時：SLOT 番号整合性・座標全件・地理範囲検証（単一 O(S) パス）
   if (strictVerify) {
-    for (let i = 0; i < S; i++) {
-      const y = slot.dLat[i]!;
-      const x = slot.dLon[i]!;
-      if (y === -32768) {
-        const ext = x & 0xffff;
-        if (ext !== 0xffff && ext >= E) {
-          throw new RangeError(`SLOT ${i} references out-of-range COORD_EXT index ${ext} (E=${E})`);
+    const seenChome = new Set<number>();
+    for (let m = 0; m < M; m++) {
+      const bLat = muni.baseLat[m]!;
+      const bLon = muni.baseLon[m]!;
+      const oStart = muni.oazaStart[m]!;
+      const oEnd = muni.oazaStart[m + 1]!;
+      for (let g = oStart; g < oEnd; g++) {
+        const sStart = oaza.slotStart[g]!;
+        const sEnd = oaza.slotStart[g + 1]!;
+        if (oaza.suffixType[g]! === 0 && sEnd - sStart > 1) {
+          throw new RangeError(`OAZA ${g} with suffixType=0 must have exactly 1 slot`);
         }
-      } else if (x === -32768) {
-        throw new RangeError(`SLOT ${i} has invalid dLon === -32768 with non-sentinel dLat`);
+        if (sEnd - sStart > 1) {
+          seenChome.clear();
+          for (let i = sStart + 1; i < sEnd; i++) {
+            const ch = slot.chomeNum[i]!;
+            if (ch === 0xffff) {
+              throw new RangeError(`Non-head slot ${i} has 0xFFFF chomeNum in OAZA ${g}`);
+            }
+            if (seenChome.has(ch)) {
+              throw new RangeError(`Duplicate chomeNum ${ch} in OAZA ${g} at slot ${i}`);
+            }
+            seenChome.add(ch);
+          }
+        }
+        for (let i = sStart; i < sEnd; i++) {
+          const y = slot.dLat[i]!;
+          const x = slot.dLon[i]!;
+          if (y === -32768) {
+            const ext = x & 0xffff;
+            if (ext !== 0xffff && ext >= E) {
+              throw new RangeError(`SLOT ${i} references out-of-range COORD_EXT index ${ext} (E=${E})`);
+            }
+          } else if (x === -32768) {
+            throw new RangeError(`SLOT ${i} has invalid dLon === -32768 with non-sentinel dLat`);
+          } else {
+            const absLat = bLat + y;
+            const absLon = bLon + x;
+            if (
+              absLat < -MAX_ABS_LAT_Q ||
+              absLat > MAX_ABS_LAT_Q ||
+              absLon < -MAX_ABS_LON_Q ||
+              absLon > MAX_ABS_LON_Q
+            ) {
+              throw new RangeError(`SLOT ${i} decoded coordinate out of geographic range (${absLat}, ${absLon})`);
+            }
+          }
+        }
       }
     }
   }

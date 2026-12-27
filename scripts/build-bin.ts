@@ -105,7 +105,7 @@ function main(): void {
   fs.writeFileSync(absOut, binary);
 
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
-  console.log(`[JGeoBin Build] OK (${elapsed}s) -> ${absOut}`);
+  console.log(`[JGeoBin Build] OK (${elapsed}s) -> ${opts.outputPath}`);
   console.log(
     `  M=${stats.muniCount}, O=${stats.oazaCount}, S=${stats.coordCount}, E=${stats.extCoordCount}, P=${stats.strPoolUnits}`,
   );
@@ -128,7 +128,7 @@ function main(): void {
       `  Brotli(q11)=${br.byteLength} B (${(br.byteLength / 1048576).toFixed(3)} MiB, ${(
         (br.byteLength / binary.byteLength) *
         100
-      ).toFixed(2)}%) -> ${brPath}`,
+      ).toFixed(2)}%) -> ${opts.outputPath}.br`,
     );
   }
 }

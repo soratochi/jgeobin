@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { abrUrlFor, dataDateFromFiles, type SourceFileRecord, type SourcesManifest } from "../src/builder/sources.ts";
+import { collectCsvAndZipFiles } from "../src/builder/zip-csv.ts";
 
 function rejectUnknownArgs(unknown: readonly string[], script: string): void {
   if (unknown.length === 0) return;
@@ -52,20 +53,21 @@ function headerValue(raw: string, name: string): string | null {
 
 async function main(): Promise<void> {
   const { input, output, head } = parseArgs(process.argv.slice(2));
-  const names = fs
-    .readdirSync(input)
-    .filter((f) => f.toLowerCase().endsWith(".zip"))
-    .sort();
-  if (names.length === 0) throw new Error(`no .zip files in ${input}`);
+  const discovered = collectCsvAndZipFiles(input);
+  if (discovered.length === 0) throw new Error(`no ABR CSV/ZIP files in ${input}`);
 
   const files: SourceFileRecord[] = [];
-  for (const file of names) {
-    const buf = fs.readFileSync(path.join(input, file));
-    const url = abrUrlFor(file);
+  for (const entry of discovered) {
+    const buf = fs.readFileSync(entry.filePath);
+    const file = entry.sourceLabel.replaceAll("\\", "/");
+    const baseName = path.basename(entry.filePath);
+    const url = abrUrlFor(baseName);
     let lastModified: string | null = null;
     let etag: string | null = null;
-    const hdrPath = path.join(input, "_headers", `${file}.txt`);
-    if (fs.existsSync(hdrPath)) {
+    const rootHdrPath = path.join(input, "_headers", `${baseName}.txt`);
+    const siblingHdrPath = path.join(path.dirname(entry.filePath), "_headers", `${baseName}.txt`);
+    const hdrPath = fs.existsSync(rootHdrPath) ? rootHdrPath : fs.existsSync(siblingHdrPath) ? siblingHdrPath : null;
+    if (hdrPath !== null) {
       const raw = fs.readFileSync(hdrPath, "utf8");
       lastModified = headerValue(raw, "last-modified");
       etag = headerValue(raw, "etag");

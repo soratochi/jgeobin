@@ -23,7 +23,7 @@ const LEVEL_RANK: Readonly<Record<MatchLevel, number>> = {
   chome: 5,
 };
 
-function endsWithChomeSuffix(pool: Uint16Array, span: number): boolean {
+export function endsWithChomeSuffix(pool: Uint16Array, span: number): boolean {
   const len = span >>> 24;
   if (len < 2) return false;
   const off = span & 0x00ff_ffff;
@@ -37,7 +37,7 @@ function endsWithChomeSuffix(pool: Uint16Array, span: number): boolean {
   return false;
 }
 
-function isOrphanedSuffix(rem: string): boolean {
+export function isOrphanedSuffix(rem: string): boolean {
   if (rem.length === 0) return false;
   if (
     rem.startsWith("丁目") ||
@@ -167,7 +167,7 @@ export class JGeoBinGeocoder {
     if (trimmed.length === 0) return makeNoneResult("");
     const input = preprocessLayer1(trimmed);
 
-    const prefIdx = matchPrefecture(input, 0);
+    const prefIdx = matchPrefecture(input, 0, this.db.fold);
     if (prefIdx >= 0) {
       const prefName = PREF_NAMES[prefIdx]!;
       const posAfterPref = prefName.length;
@@ -417,8 +417,42 @@ export class JGeoBinGeocoder {
 
       const groupHits: GeocodeCandidate[] = [];
       const groupOrphans: GeocodeCandidate[] = [];
+      const groupBanchiFallbacks: GeocodeCandidate[] = [];
+      let hasExplicitNoChomeSlot = false;
       for (let g = lo; g <= tail; g++) {
-        this.verifyOazaCandidate(muniIdx, parentMuniIdx, g, rem, token, groupHits, groupOrphans);
+        if (
+          this.verifyOazaCandidate(
+            muniIdx,
+            parentMuniIdx,
+            g,
+            rem,
+            token,
+            groupHits,
+            groupOrphans,
+            groupBanchiFallbacks,
+          )
+        ) {
+          hasExplicitNoChomeSlot = true;
+        }
+      }
+
+      if (!hasExplicitNoChomeSlot && groupBanchiFallbacks.length > 0) {
+        for (let b = 0; b < groupBanchiFallbacks.length; b++) {
+          groupHits.push(groupBanchiFallbacks[b]!);
+        }
+      }
+
+      // M1: 明示丁目トークンが chome として一致した場合、同一 keySpan 内の suffixType=0（未消費）候補を除外する
+      // ※ X-Y ハイフン省略（0xFFFE 併記）および endsWithChomeSuffix 併記には適用しない
+      if (token.kind === "explicit" && groupHits.some((c) => c.matchLevel === "chome")) {
+        let write = 0;
+        for (let h = 0; h < groupHits.length; h++) {
+          const cand = groupHits[h]!;
+          if (cand.matchLevel === "chome") {
+            groupHits[write++] = cand;
+          }
+        }
+        groupHits.length = write;
       }
 
       if (groupHits.length > 0) {
@@ -435,8 +469,18 @@ export class JGeoBinGeocoder {
             const pToken = parseChomeToken(pRem);
             const pHits: GeocodeCandidate[] = [];
             const pOrphans: GeocodeCandidate[] = [];
+            const pBanchiFallbacks: GeocodeCandidate[] = [];
             for (let g = pLo; g <= pTail; g++) {
-              this.verifyOazaCandidate(muniIdx, parentMuniIdx, g, pRem, pToken, pHits, pOrphans);
+              this.verifyOazaCandidate(
+                muniIdx,
+                parentMuniIdx,
+                g,
+                pRem,
+                pToken,
+                pHits,
+                pOrphans,
+                pBanchiFallbacks,
+              );
             }
             for (let h = 0; h < pHits.length; h++) {
               const cand = pHits[h]!;
@@ -471,7 +515,8 @@ export class JGeoBinGeocoder {
     token: ReturnType<typeof parseChomeToken>,
     out: GeocodeCandidate[],
     orphanOut: GeocodeCandidate[],
-  ): void {
+    banchiFallbackOut: GeocodeCandidate[],
+  ): boolean {
     const suffixType = this.db.oaza.suffixType[group]!;
     const slotStart = this.db.oaza.slotStart[group]!;
 
@@ -492,24 +537,24 @@ export class JGeoBinGeocoder {
       } else {
         out.push(cand);
       }
-      return;
+      return false;
     }
 
     // suffixType !== 0 (1:丁目, 2:丁, 3:地割)
     switch (token.kind) {
       case "empty": {
         out.push(this.buildSlotCandidate(muniIdx, parentMuniIdx, group, slotStart, "oaza", null, ""));
-        return;
+        return false;
       }
       case "explicit": {
-        if (token.suffixType !== suffixType) return;
+        if (token.suffixType !== suffixType) return false;
         const slotIdx = resolveChomeSlot(
           this.db.oaza.slotStart,
           this.db.slot.chomeNum,
           group,
           token.num,
         );
-        if (slotIdx < 0) return; // 明示番号不一致時は代表点へフォールバックしない
+        if (slotIdx < 0) return false; // 明示番号不一致時は代表点へフォールバックしない
         out.push(
           this.buildSlotCandidate(
             muniIdx,
@@ -521,7 +566,7 @@ export class JGeoBinGeocoder {
             rem.slice(token.consumedLen),
           ),
         );
-        return;
+        return false;
       }
       case "banchi": {
         const noChomeSlot = findNoChomeAreaSlot(
@@ -529,9 +574,17 @@ export class JGeoBinGeocoder {
           this.db.slot.chomeNum,
           group,
         );
-        const chosenSlot = noChomeSlot >= 0 ? noChomeSlot : slotStart;
-        out.push(this.buildSlotCandidate(muniIdx, parentMuniIdx, group, chosenSlot, "oaza", null, rem));
-        return;
+        if (noChomeSlot >= 0) {
+          out.push(
+            this.buildSlotCandidate(muniIdx, parentMuniIdx, group, noChomeSlot, "oaza", null, rem),
+          );
+          return true;
+        }
+        // R3: 同一 keySpan 内に実在する 0xFFFE がある場合は合成代表点 (0xFFFF) を混入させないよう退避する
+        banchiFallbackOut.push(
+          this.buildSlotCandidate(muniIdx, parentMuniIdx, group, slotStart, "oaza", null, rem),
+        );
+        return false;
       }
       case "hyphen": {
         const chomeSlot = resolveChomeSlot(
@@ -563,11 +616,11 @@ export class JGeoBinGeocoder {
             this.buildSlotCandidate(muniIdx, parentMuniIdx, group, noChomeSlot, "oaza", null, rem),
           );
         }
-        return;
+        return false;
       }
       case "other": {
         out.push(this.buildSlotCandidate(muniIdx, parentMuniIdx, group, slotStart, "oaza", null, rem));
-        return;
+        return false;
       }
     }
   }

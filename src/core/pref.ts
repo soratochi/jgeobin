@@ -1,3 +1,5 @@
+import { DEFAULT_FOLD } from "./fold.ts";
+
 export const PREF_NAMES: readonly string[] = [
   "北海道",
   "青森県",
@@ -48,11 +50,11 @@ export const PREF_NAMES: readonly string[] = [
   "沖縄県",
 ];
 
-/** 先頭1文字ごとの都道府県インデックス一覧（高速先頭一致用） */
+/** 先頭1文字ごとの都道府県インデックス一覧（高速先頭一致用・FOLD 後コード単位で格納） */
 const PREF_BY_FIRST_CHAR = new Map<number, number[]>();
 for (let i = 0; i < PREF_NAMES.length; i++) {
   const name = PREF_NAMES[i]!;
-  const c0 = name.charCodeAt(0);
+  const c0 = DEFAULT_FOLD[name.charCodeAt(0)]!;
   let list = PREF_BY_FIRST_CHAR.get(c0);
   if (list === undefined) {
     list = [];
@@ -62,17 +64,32 @@ for (let i = 0; i < PREF_NAMES.length; i++) {
 }
 
 /**
- * 入力文字列の pos 位置から都道府県名に前方一致するかを判定する。
+ * 入力文字列の pos 位置から都道府県名に前方一致するかを判定する（FOLD 適用・ゼロアロケーション）。
  * 見つからない場合は -1 を返す。
  */
-export function matchPrefecture(input: string, pos: number): number {
+export function matchPrefecture(
+  input: string,
+  pos: number,
+  fold: Uint16Array = DEFAULT_FOLD,
+): number {
   if (pos < 0 || pos >= input.length) return -1;
-  const list = PREF_BY_FIRST_CHAR.get(input.charCodeAt(pos));
+  const first = fold[input.charCodeAt(pos)];
+  if (first === undefined) return -1;
+  const list = PREF_BY_FIRST_CHAR.get(first);
   if (list === undefined) return -1;
   for (let i = 0; i < list.length; i++) {
     const prefIdx = list[i]!;
     const name = PREF_NAMES[prefIdx]!;
-    if (input.startsWith(name, pos)) return prefIdx;
+    const len = name.length;
+    if (pos + len > input.length) continue;
+    let matched = true;
+    for (let k = 1; k < len; k++) {
+      if (fold[input.charCodeAt(pos + k)] !== name.charCodeAt(k)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return prefIdx;
   }
   return -1;
 }

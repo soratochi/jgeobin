@@ -187,8 +187,8 @@ copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
    - 適用順序を **① IVS 除去（1単位 `U+FE00..FE0F`、2単位 `0xDB40 + 0xDD00..DDEF`） → ② 全角アラビア数字 `０..９` の無条件半角化 → ③ 数字間のハイフン・長音類（`－ − ‐ ― ー` 等）の `-` 統一** に固定する。
    - **漢数字は第1層前処理および `FOLD` で変換しない。** 漢数字の丁目・地割番号への変換は、OAZA 一致確定後の残余文字列を扱う番号パーサ側でのみ行う。
 2. **第2層：1:1 文字写像表 `FOLD: Uint16Array(65536)`（128 KiB）**
-   - 英数字全角/半角統一、`ヶ/ヵ/ｹ→ケ`、`の→ノ`、`ッ/っ→ツ`、CJK 互換漢字（`U+F900..U+FAFF`）の BMP 単一 NFC 展開＋代表異体字（`髙→高`, `邊/邉→辺`, `齋/齊→斎`, `澤→沢`, `濱→浜`, `櫻→桜`, `國→国`, `德→徳`, `冨→富`）。
-   - ひらがな `が/け`・すべての漢数字・サロゲート対（`0xD800..0xDFFF`）は恒等写像。
+    - 英数字全角/半角統一、`ヶ/ヵ/ｹ→ケ`、`の→ノ`、`ッ/っ→ツ`、CJK 互換漢字（`U+F900..U+FAFF`）の BMP 単一 NFC 展開＋代表異体字（`﨑→崎`, `髙→高`, `邊/邉→辺`, `齋/齊→斎`, `澤→沢`, `濱→浜`, `櫻→桜`, `國→国`, `德→徳`, `冨→富`）。
+    - ひらがな `が/け`・すべての漢数字・サロゲート対（`0xD800..0xDFFF`）は恒等写像。
 
 ### 5.2 階層探索フロー
 
@@ -224,17 +224,18 @@ copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 
 ### 6.2 ロード時必須検証
 
-- ヘッダ固定値・`totalBytes === baseLength`・`sectionCount >= 23`・`(flags & ~0x0c) === 0`・`bit3 === (E > 0)`・`reserved === 0`。
-- セクション境界・8B整列・パディング込み非重複（`offset[i] + A(byteLength[i]) <= offset[i + 1]`）・論理 ID 重複拒否・未知 `required` 拒否・必須 23 列＋`COORD_EXT` 同時存在規則。
-- `elemCount`/`byteLength` 整合、`P <= 0x00FF_FFFF`、`nameSpan` 境界、`suffixType <= 3`、予約フラグ 0、`MUNI.prefIdx` 非減少・県内非行政区→行政区ブロック・`parentMuni` 整合、CSR 単調性、先頭 `0xFFFF`、検索ブロック内順序・インターン・`parentRel` 検証。
-- 非信頼入力向けに `strictVerify: true`（`SLOT` 座標全件＋`parentRel` 最長性）および `verifyChecksum: true`（CRC-32）オプションを提供。
+- ヘッダ固定値・`totalBytes === baseLength`・`sectionCount >= 23`・`(flags & ~0x0c) === 0`・`bit3 === (E > 0)`・`(sourceId & ~0x07) === 0`・`reserved === 0`。
+- セクション境界・8B整列・パディング込み非重複（`offset[i] + A(byteLength[i]) <= offset[i + 1]`）・論理 ID 重複拒否・未知 `required` 拒否・必須 23 列＋`COORD_EXT` の `required = 1` および同時存在規則。
+- `elemCount`/`byteLength` 整合、`P <= 0x00FF_FFFF`、`nameSpan` 境界、`suffixType <= 3`、予約フラグ 0、`MUNI.prefIdx` 非減少・県内非行政区→行政区ブロック・`parentMuni` 整合・同一検索ブロック内 `MUNI.keySpan` 重複禁止、CSR 単調性、先頭 `0xFFFF`、検索ブロック内順序・インターン・`parentRel` 検証。
+- 非信頼入力向けに `strictVerify: true`（`keySpan` FOLD 済み・IVS なし検証、`MUNI.lgCode5` と `prefIdx` 整合、`MUNI` 基準座標／`COORD_EXT`／`SLOT` 復号座標の地理範囲、`suffixType === 0` 単一スロット、`SLOT.chomeNum` 非先頭 `0xFFFF`・重複禁止、単調スタックによる `O(N * L)` `parentRel` 最長性検証）および `verifyChecksum: true`（CRC-32）オプションを提供。
+- **非信頼バイナリの注意:** `verifyChecksum: true` の CRC-32（IEEE 802.3）は偶発破損検出用であり改ざん検出（MAC）ではない。非信頼バイナリを読み込む場合は、**事前の SHA-256 検証**と `strictVerify: true` を併用し、ロード後の入力バッファを外部から改変しないこと。
 
 ## 7. 公開 API・配布・運用方針
 
 ### 7.1 パッケージ構成と配布モデル（v0.1.0 案B）
 
 - **Core パッケージ（npm 公開: `@soratochi/jgeobin`）:** ゼロランタイム依存・ESM 単一出力（`engines.node >= 22.12.0`、top-level await 禁止）。`dist/index.js` + `dist/index.d.ts` + `dist/core/*` のみを同梱（パッケージ約 36 KB）。入力は `ArrayBuffer`（または `ArrayBufferView`）のみを受け取り、`fetch` や `fs` に直接依存しない。
-- **全国辞書バイナリ（GitHub Releases 配布）:** `jgeobin-jp-town.bin`（5.291 MiB）および `jgeobin-jp-town.bin.br`（1.554 MiB）と `SHA256SUMS.txt` を GitHub Releases アセットとして配布する（base64 埋め込みは行わない）。将来的に需要に応じてデータ専用 npm パッケージを追加する場合も、Core 側の破壊的変更なしで拡張できる。
+- **全国辞書バイナリ（GitHub Releases 配布）:** `jgeobin-jp-town.bin`（5.291 MiB）および `jgeobin-jp-town.bin.br`（1.551 MiB）と `SOURCES.json`・`SHA256SUMS.txt` を GitHub Releases アセットとして配布する（base64 埋め込みは行わない）。将来的に需要に応じてデータ専用 npm パッケージを追加する場合も、Core 側の破壊的変更なしで拡張できる。
 - `MatchLevel`, `GeocodeCandidate`, `GeocodeResult` は `src/core/types.ts` に固定定義（V8 Hidden Class 単態維持のため `null` 埋め固定形状）。
 - `LICENSE` および `ATTRIBUTION.md` を同梱し、一次配布元から誰でもバイナリを再生成できるビルドスクリプトを公開する（Reproducible Build）。
 
@@ -246,19 +247,19 @@ copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 
 ### 8.4 全国 47 都道府県 ABR 本番ビルド実績（`dist/jgeobin-jp-town.bin`）
 
-デジタル庁「アドレス・ベース・レジストリ」全国 47 都道府県データ（`mt_town_all.csv.zip` + `mt_town_pos_pref01..47.csv.zip`、727,188 行）から本番ビルダーで生成し、全 237,533 スロットのラウンドトリップおよび公開 API ベンチマーク（詳細：`docs/benchmark-report.md`）を完了した最終実績。
+デジタル庁「アドレス・ベース・レジストリ」全国 47 都道府県データ（`mt_town_all.csv.zip` + `mt_town_pos_pref01..47.csv.zip`、727,188 行）から本番ビルダーで生成し、Release `v0.1.0` アセットおよび全 237,533 スロットのラウンドトリップを完了した実績。
 
-| 指標 | 全国本番ビルド実測値 | 仕様上限 / 備考 |
+| 指標 | 全国本番ビルド実測値（Release v0.1.0） | 仕様上限 / 備考 |
 | :--- | ---: | :--- |
 | 自治体総数 `M` | **1,912** | 一般 1,698 / 特別区 23 / 全 20 政令市親市 / 行政区 171（上限 65,535） |
 | 町字グループ数 `O` | **132,427** | 岩手県 16 件の丁目／地割混在を別グループ分離済 |
 | スロット総数 `S` | **237,533** | 全国全件ラウンドトリップ 237,533 / 237,533 通過（100.00%） |
 | `STR_POOL` UTF-16 単位数 `P` | **496,892** | 上限 16,777,215 |
 | `COORD_EXT` 件数 `E` | **1** | 東京都小笠原村 沖ノ鳥島のみ（上限 65,535） |
-| 展開後サイズ（25 列・8B整列済） | **5,547,752 B (5.291 MiB)** | CRC-32: `0xec596679`（`strictVerify` + `verifyChecksum` 通過） |
-| Brotli q11 (`lgwin=22`) | **1,629,775 B (1.554 MiB / 29.38%)** | 配布目標 1.5〜2.0 MB 帯に収容 |
-| コールドスタート（展開 / 通常ロード） | **27.92 ms / 17.60 ms** | ロード後ヒープ増分 `+0.55 MiB` |
-| 10 万件混合バッチ（公開 API 込み） | **119.8 ms（1.20 μs / 件）** | スループット **834,601 件 / 秒** |
+| 展開後サイズ（25 列・8B整列済） | **5,547,752 B (5.291 MiB)** | CRC-32: `0x54d6849e` / `dataDate: 20261212`（`strictVerify` + `verifyChecksum` 通過） |
+| Brotli q11 (`lgwin=22`) | **1,626,078 B (1.551 MiB / 29.31%)** | 配布目標 1.5〜2.0 MB 帯に収容（v0.1.0 ベンチ計測時は 1,629,775 B） |
+| コールドスタート（展開 / 通常ロード） | **27.92 ms / 17.60 ms** | v0.1.0 Windows 実測値（ロード後ヒープ増分 `+0.55 MiB`、再計測要） |
+| 10 万件混合バッチ（公開 API 込み） | **119.8 ms（1.20 μs / 件）** | v0.1.0 旧母集団 Windows 実測値（834,601 件/秒、新母集団で再計測要） |
 
 ## 9. 実装・公開前チェックリスト
 

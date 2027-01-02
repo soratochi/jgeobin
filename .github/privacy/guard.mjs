@@ -72,7 +72,7 @@ function scan(value) {
   )
     refuse("local path");
   if (
-    /(?:gh[pousr]_|github_pat_|npm_)[a-z0-9_]{20,}|-----begin (?:rsa |openssh |ec )?private key-----|AKIA[A-Z0-9]{16}/i.test(
+    /(?:gh[pousr]_|github_pat_|npm_(?!config_update_notifier\b))[a-z0-9_]{20,}|-----begin (?:rsa |openssh |ec )?private key-----|AKIA[A-Z0-9]{16}/i.test(
       s,
     )
   )
@@ -146,7 +146,7 @@ function bytes(b, name = "", depth = 0) {
       : terms;
     for (const enc of ["latin1", "utf16le"]) {
       const text = b.toString(enc);
-      for (const m of text.matchAll(/[\x20-\x7e]{10,}/g)) scan(m[0]);
+      for (const m of text.matchAll(/[\x20-\x7e]{6,}/g)) scan(m[0]);
       const lower = normalize(text);
       if (binaryTerms.some((t) => lower.includes(t))) refuse("binary identity");
     }
@@ -159,14 +159,39 @@ function bytes(b, name = "", depth = 0) {
 const seen = new Set();
 const queue = [];
 function flush() {
-  while (queue.length) {
-    const chunk = queue.splice(0, 30);
+  for (let i = 0; i < queue.length; i += 512) {
+    const group = queue.slice(i, i + 512);
+    const rows = execFileSync("git", ["--no-replace-objects", "cat-file", "--batch-check"], {
+      ...opts, stdio: ["pipe", "pipe", "pipe"],
+      input: group.map(x => x.id).join("\n") + "\n",
+    }).toString().trimEnd().split("\n");
+    let chunk = [], total = 0;
+    for (const [index, item] of group.entries()) {
+      const [oid, kind, length] = (rows[index] || "").split(" ");
+      const size = Number(length);
+      if (oid !== item.id || kind !== "blob" || !Number.isSafeInteger(size) || size < 0)
+        refuse("blob metadata");
+      if (size > max) refuse("blob size limit");
+      if (chunk.length && (total + size > max || chunk.length === 30)) {
+        readChunk(chunk);
+        chunk = [];
+        total = 0;
+      }
+      chunk.push(item);
+      total += size;
+    }
+    if (chunk.length) readChunk(chunk);
+  }
+  queue.length = 0;
+}
+function readChunk(chunk) {
     const buf = execFileSync(
       "git",
       ["--no-replace-objects", "cat-file", "--batch"],
       {
         ...opts,
         stdio: ["pipe", "pipe", "pipe"],
+        maxBuffer: max + chunk.length * 128, // response headers and newlines
         input: chunk.map((x) => x.id).join("\n") + "\n",
       },
     );
@@ -185,7 +210,6 @@ function flush() {
       bytes(buf.subarray(p, p + Number(size)), path);
       p += Number(size) + 1;
     }
-  }
 }
 function blob(id, path) {
   scan(path);
@@ -248,39 +272,75 @@ function manifest(pkg) {
     refuse("npm author");
 }
 const readJSON = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
-async function auditPublic(pkg) {
-  const url =
-    "https://registry.npmjs.org/" +
-    pkg.name.replace("/", "%2f") +
-    "/" +
-    pkg.version;
-  for (let i = 0; i < 24; i++) {
-    const r = await fetch(url);
-    if (r.status === 404) {
-      await new Promise((ok) => setTimeout(ok, 5000));
-      continue;
+// Handle both array output and npm's keyed workspace output. Never guess
+// which archive belongs to a multi-package response.
+function packResult(value, pkg) {
+  const items = Array.isArray(value) ? value
+    : value?.filename ? [value] : Object.values(value ?? {});
+  const matches = items.filter(item => item && item.name === pkg.name && item.version === pkg.version);
+  const item = matches.length === 1 ? matches[0] : items.length === 1 ? items[0] : null;
+  if (!item || (item.name != null && item.name !== pkg.name) ||
+      (item.version != null && item.version !== pkg.version) ||
+      !Array.isArray(item.files) || typeof item.filename !== "string" ||
+      !/^[a-z0-9._-]+\.tgz$/i.test(item.filename))
+    refuse("npm pack output");
+  return item;
+}
+
+async function registryBytes(url, deadline, limit) {
+  let delay = 2000;
+  while (Date.now() < deadline) {
+    let wait = delay;
+    try {
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(20000, deadline - Date.now())));
+      const response = await fetch(url, { signal, redirect: "manual", cache: "no-store" });
+      if (response.status === 200) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+          size += chunk.length;
+          if (size > limit) refuse("registry size");
+          chunks.push(chunk);
+        }
+        return Buffer.concat(chunks);
+      }
+      const status = response.status;
+      if (![404, 408, 429, 500, 502, 503, 504].includes(status))
+        refuse("registry response");
+      const retry = response.headers.get("retry-after");
+      if (retry) {
+        const ms = /^\d+$/.test(retry) ? 1000 * Number(retry) : Date.parse(retry) - Date.now();
+        if (ms > wait) wait = ms;
+      }
+      await response.body?.cancel();
+    } catch (err) {
+      if (err.category || !(err.name === "TimeoutError" || err instanceof TypeError))
+        throw err;
     }
-    if (!r.ok) refuse("registry response");
-    const meta = await r.json();
-    manifest(meta);
-    if (
-      meta.name !== pkg.name ||
-      meta.version !== pkg.version ||
-      !meta.dist.tarball.startsWith("https://registry.npmjs.org/")
-    )
-      refuse("registry package");
-    const response = await fetch(meta.dist.tarball);
-    if (!response.ok) refuse("registry archive");
-    const b = Buffer.from(await response.arrayBuffer());
-    if (
-      meta.dist.integrity !==
-      "sha512-" + createHash("sha512").update(b).digest("base64")
-    )
-      refuse("archive integrity");
-    bytes(b);
-    return;
+    const remaining = deadline - Date.now();
+    if (wait >= remaining) break;
+    await new Promise(resolve => setTimeout(resolve, wait));
+    delay = Math.min(15000, delay * 2);
   }
-  refuse("registry propagation timeout");
+  refuse("registry timeout; retry public audit only");
+}
+
+async function auditPublic(pkg) {
+  if (typeof pkg.name !== "string" || !/^(?:@[a-z0-9_-][a-z0-9._-]*\/)?[a-z0-9_-][a-z0-9._-]*$/i.test(pkg.name) ||
+      typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(pkg.version))
+    refuse("npm coordinates");
+  const registry = "https://registry.npmjs.org/";
+  const url = registry + encodeURIComponent(pkg.name) + "/" + encodeURIComponent(pkg.version);
+  const deadline = Date.now() + 300000;
+  const meta = JSON.parse(await registryBytes(url, deadline, 4 * 1024 * 1024));
+  manifest(meta);
+  if (meta.name !== pkg.name || meta.version !== pkg.version ||
+      typeof meta.dist?.tarball !== "string" || !meta.dist.tarball.startsWith(registry))
+    refuse("registry package");
+  const b = await registryBytes(meta.dist.tarball, deadline, max);
+  if (meta.dist.integrity !== "sha512-" + createHash("sha512").update(b).digest("base64"))
+    refuse("archive integrity");
+  bytes(b);
 }
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
@@ -353,8 +413,8 @@ async function main() {
             opts,
           ),
         );
-        const info = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
-        if (!info || !info.files.some((f) => f.path.startsWith("dist/")))
+        const info = packResult(packed, pkg);
+        if (!info.files.some((f) => f.path.startsWith("dist/")))
           refuse("build first");
         bytes(fs.readFileSync(join(dir, basename(info.filename))));
       } finally {

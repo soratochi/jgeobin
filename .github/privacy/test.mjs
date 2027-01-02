@@ -76,6 +76,13 @@ try {
   run(true, process.execPath, guard, "pre-commit");
   fs.writeFileSync(join(cwd, "package.json"), JSON.stringify({name:"@fixture/a/b",version:"1.0.0"}));
   run(true, process.execPath, guard, "public");
+  const pattern = ["(?i:", "\\bic", "\\d{4}", "\\b)"].join("");
+  stage(pattern);
+  run(false, process.execPath, guard, "pre-commit");
+  for (const unsafe of [pattern + " " + path, ["I:", "bic", "data"].join("\\"), pattern + " " + mail]) {
+    stage(unsafe);
+    run(true, process.execPath, guard, "pre-commit");
+  }
   stage("public");
   reject("commit", "--author=Fixture <" + mail + ">", "-m", "bad author");
   reject("-c", "user.name=Fixture", "commit", "-m", "bad committer");

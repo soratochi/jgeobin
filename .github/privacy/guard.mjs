@@ -48,8 +48,7 @@ const normalize = (s) =>
     .toLowerCase()
     .replace(/[\u200b-\u200f\ufeff]/gu, "");
 let terms = [];
-function scan(value) {
-  const raw = String(value);
+function decode(raw) {
   let s = normalize(raw);
   for (let n = 0; n < 2; n++)
     s = s
@@ -64,10 +63,21 @@ function scan(value) {
         String.fromCharCode(parseInt(h, 16)),
       )
       .replaceAll("\\", "/");
+  return s;
+}
+function scan(value) {
+  const raw = String(value);
+  const s = decode(raw);
+  // In a scoped regex, a word boundary plus a counted digit class can
+  // resemble a drive after slash normalization. Mask only the flag for
+  // the path check, before decoding. Keep all other checks unchanged.
+  const pathText = raw.includes("(?i:")
+    ? decode(raw.replace(/\(\?i:(?=\\b[a-z]+\\d\{\d+\}\\b)/gi, "(?:"))
+    : s;
   if (terms.some((t) => s.includes(t))) refuse("private identity");
   if (
     /(?:\b[a-z]:\/+(?!program files\/)[a-z0-9_. -]{2,}\/|file:\/{2,}[a-z]|(?:^|[\s"'=(])\/+(?:home|users|root|private|volumes|mnt|tmp|var)\/+|(?:\.gemini|\.codex|\.ssh)\/+)/im.test(
-      s,
+      pathText,
     )
   )
     refuse("local path");
